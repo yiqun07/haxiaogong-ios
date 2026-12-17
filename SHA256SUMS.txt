@@ -1,1 +1,2 @@
+8129c0439790e43fab350db16b3925cbec7017daadada86e471c8def611e3c95  HaXiaoGong-iOS-1.2-314-unsigned.ipa
 4c6d1d2ddef812c8dc17c53e8145280f47e80372907bd8a1679522e61b4694f9  HaXiaoGong-iOS-1.2-313-unsigned.ipa
