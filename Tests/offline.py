@@ -29,6 +29,12 @@ precondition(missing.isEmpty && data.current[.card]?.cents == 260 && data.curren
 precondition(data.current[.power]?.cents == 320 && data.bills["1"]?.first?.amount == 0)
 _ = try data.accept(["student":"demoA"],net:nil)
 precondition(data.current[.power]?.cents == 320 && data.bills["1"]?.count == 1)
+precondition(data.roomForQuery(student:"demoA") == "15#101" && data.roomForQuery(student:"demoB").isEmpty)
+precondition(PaymentPortal.permits(URL(string:"https://hebgydxwh.mp.sinojy.cn/")))
+for url in ["http://hebgydxwh.mp.sinojy.cn","https://hebgydxwh.mp.sinojy.cn.invalid","https://hebgydxwh.mp.sinojy.cn:8443"] {
+    precondition(!PaymentPortal.permits(URL(string:url)))
+}
+precondition(PaymentPortal.error("client").localizedDescription != PaymentPortal.error("login").localizedDescription)
 data.changeRoom("14#201",power:true,hot:true)
 precondition(data.current[.power] == nil && data.history[.power] == nil)
 _ = try data.accept(["student":"demoB"],net:nil)

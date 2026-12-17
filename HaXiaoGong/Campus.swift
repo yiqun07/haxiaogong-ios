@@ -1300,14 +1300,14 @@ private struct PayBrowser: View {
     init(start:URL) { _page = StateObject(wrappedValue: CampusWebSession(url:start)) }
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("在官网登录后点同步。仅查询本人的校园账单、余额、所填宿舍水电，使用学校账号查询校园网费。").font(.caption).padding(.horizontal)
+            Text("官网登录后点「同步」，查询本人余额、账单、校园网费和已设置的宿舍水电。").font(.caption).padding(.horizontal)
             if !wallet.status.isEmpty { Text(wallet.status).font(.footnote).padding(.horizontal) }
             if let message = page.status { Text(message).font(.caption).padding(.horizontal) }
             if page.busy || wallet.busy { ProgressView().frame(maxWidth:.infinity) }
-            CampusWebSurface(web:page.web)
+            CampusWebSurface(web:page.web).allowsHitTesting(!wallet.busy)
         }.navigationTitle("校园缴费平台").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("重新进入",systemImage:"arrow.clockwise") { page.restart() }.disabled(wallet.busy)
+            Button("重新进入",systemImage:"arrow.clockwise") { wallet.status = ""; page.restart() }.disabled(wallet.busy)
             Button("同步") { Task { await wallet.readPlatform(page.web) } }.disabled(page.busy || wallet.busy)
         }.onAppear { wallet.status = "" }
     }

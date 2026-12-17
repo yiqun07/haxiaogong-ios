@@ -52,6 +52,29 @@ struct CampusBill: Codable, Identifiable {
     let period: String
     let amount: Int
 }
+enum PaymentPortal {
+    static func permits(_ url: URL?) -> Bool {
+        guard let url, url.scheme == "https", url.host == "hebgydxwh.mp.sinojy.cn",
+              url.port == nil || url.port == 443, url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    static func error(_ state: String) -> CampusError {
+        switch state {
+        case "origin", "login": return .message("请先在缴费平台完成登录，再点同步。")
+        case "waiting": return .message("网页还没提供账号。请点官网右下角「我的」，确认已登录后再同步。")
+        case "incomplete": return .message("官网已返回用户信息，但缺少有效账号或学号。请打开「我的」后重试。")
+        case "client": return .message("已识别账号，缴费服务还未就绪。请打开「账单缴费」后再点同步。")
+        case "refused": return .message("平台拒绝了本次查询。请点右上角刷新，重新认证后再同步。")
+        case "changed": return .message("同步时账号或页面发生变化，本次结果未保存。请确认当前账号后重试。")
+        case "network": return .message("已识别账号，但查询连接失败。请检查网络后重试。")
+        case "timeout": return .message("已识别账号，但查询超时。请稍后再试。")
+        case "unavailable": return .message("已识别账号，平台未返回可读取的余额或账单。请稍后重试。")
+        default: return .message("未能读取缴费网页。请刷新页面后再同步。")
+        }
+    }
+}
+
 struct WalletData: Codable {
     var owner = ""
     var room = ""
@@ -91,12 +114,18 @@ struct WalletData: Codable {
     mutating func clearWater() {
         forget(.water); charges = []; waterAccount = ""
     }
+    static func ownerKey(_ student: String) -> String {
+        Data(SHA256.hash(data: Data(student.utf8))).base64EncodedString()
+    }
+    func roomForQuery(student: String) -> String {
+        owner.isEmpty || owner == Self.ownerKey(student) ? room : ""
+    }
     mutating func accept(_ payload: CampusJSON, net: CampusJSON?) throws -> [String] {
         let student = payload.text("student")
         guard student.range(of: "^[0-9a-zA-Z]{5,24}$", options:.regularExpression) != nil else {
             throw CampusError.message("登录已失效，请在缴费平台重新登录。")
         }
-        let identity = Data(SHA256.hash(data: Data(student.utf8))).base64EncodedString()
+        let identity = Self.ownerKey(student)
         let changed = !owner.isEmpty && owner != identity
         if changed { clearSchool() }
         owner = identity
@@ -154,27 +183,54 @@ final class CampusWallet: ObservableObject {
     func readPlatform(_ web: WKWebView) async {
         guard !busy else { return }
         busy = true; defer { busy = false }
-        status = "正在查询余额与账单…"
+        status = "正在等待官网确认账号…"
         do {
-            guard web.url?.scheme == "https", web.url?.host == "hebgydxwh.mp.sinojy.cn",
-                  let url = Bundle.main.url(forResource:"balances",withExtension:"js",subdirectory:"Web/Campus") else {
-                throw CampusError.message("请先在下方完成校园缴费平台登录。")
+            guard let url = Bundle.main.url(forResource:"balances",withExtension:"js",subdirectory:"Web/Campus") else {
+                throw PaymentPortal.error("script")
             }
             let text = try String(contentsOf:url, encoding:.utf8)
-            let input: [String:Any] = ["room":snapshot.room,"electricity":snapshot.electricity,"hotWater":snapshot.hotWater]
-            guard let value = try await web.callAsyncJavaScript(text,arguments:input,in:nil,contentWorld:.defaultClient) as? String,
-                  let payload = try JSONSerialization.jsonObject(with:Data(value.utf8)) as? CampusJSON,
-                  web.url?.host == "hebgydxwh.mp.sinojy.cn",
-                  payload.text("student").range(of:"^[a-zA-Z0-9]{5,24}$",options:.regularExpression) != nil else {
-                throw CampusError.message("暂未读到账号，请完成登录后重试。仍失败可直接查看官网。")
+            func call(_ action: String, expecting state: String, options: CampusJSON = [:]) async throws -> CampusJSON {
+                try Task.checkCancellation()
+                guard PaymentPortal.permits(web.url), !web.isLoading else {
+                    throw PaymentPortal.error(action == "prepare" ? "origin" : "changed")
+                }
+                var input = options
+                input["action"] = action
+                // Only this portal needs its SPA's page-world request client.
+                let result = try await web.callAsyncJavaScript(text, arguments:["options":input], in:nil, contentWorld:.page)
+                try Task.checkCancellation()
+                guard PaymentPortal.permits(web.url), !web.isLoading else { throw PaymentPortal.error("changed") }
+                guard let value = result as? String,
+                      let payload = try JSONSerialization.jsonObject(with:Data(value.utf8)) as? CampusJSON else {
+                    throw PaymentPortal.error("invalid")
+                }
+                guard payload.text("state") == state else { throw PaymentPortal.error(payload.text("state")) }
+                return payload
             }
-            let net = try? await Self.networkFee(student:payload.text("student"))
-            try Task.checkCancellation()
+            let account = try await call("prepare", expecting:"ready")
+            let student = account.text("student")
+            guard student.range(of:"^[a-zA-Z0-9]{5,24}$",options:.regularExpression) != nil,
+                  account.text("id").range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil else {
+                throw PaymentPortal.error("incomplete")
+            }
+            status = "已识别账号，正在查询余额与账单…"
+            let identity: CampusJSON = ["student":student, "id":account.text("id")]
+            var input = identity
+            input["room"] = snapshot.roomForQuery(student:student)
+            input["electricity"] = snapshot.electricity
+            input["hotWater"] = snapshot.hotWater
+            let payload = try await call("sync", expecting:"ok", options:input)
+            guard payload.text("student") == student else { throw PaymentPortal.error("changed") }
+            status = "正在查询校园网费…"
+            let net = try? await Self.networkFee(student:student)
+            _ = try await call("verify", expecting:"verified", options:identity)
             var next = snapshot
             let missing = try next.accept(payload, net:net)
             status = missing.isEmpty ? "校园余额与账单已同步" : "未更新或需确认：" + missing.joined(separator:"、") + "。请以官网为准。"
             save(next)
-        } catch { status = error.campusMessage }
+        } catch let error as CampusError { status = error.localizedDescription }
+        catch is CancellationError { status = "已取消同步" }
+        catch { status = PaymentPortal.error("script").localizedDescription }
     }
     private static func networkFee(student:String) async throws -> CampusJSON? {
         var url = URLComponents(string:"https://web6.hitwh.edu.cn/api/pay/account-info")!
