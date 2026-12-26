@@ -10,6 +10,21 @@ struct CampusWidgetStyle: Codable, Equatable {
     var opacity = 0.2
     var days = 7
     var serif = false
+    var textMode: Int? = nil
+    var backgroundAlpha: Double? = nil
+    var emptyTitle: String {
+        switch content {
+        case 1: return "暂无考试安排"
+        case 3: return "暂无待上课程"
+        default: return days == 1 && layout == 1 ? "今天暂无安排" : "暂无近期安排"
+        }
+    }
+    var usesLightText: Bool? {
+        if let textMode, textMode != 0 { return textMode == 1 }
+        if theme == 2 { return true }
+        if theme == 1 { return false }
+        return nil
+    }
     var path: String { content == 1 ? "exams" : content == 3 ? "timetable" : "agenda" }
     func upcoming(_ items:[CampusWidgetEvent], at now:Date) -> [CampusWidgetEvent] {
         var calendar = Calendar(identifier:.gregorian)
@@ -24,6 +39,17 @@ struct CampusWidgetEvent: Codable, Identifiable {
     let name: String
     let time: Date
     var end:Date? = nil
+    var teachingSlot: Int? = nil
+    func ongoing(_ date: Date) -> Bool { time <= date && (end ?? time) > date }
+    static func endTime(in tail: String, start: Date, calendar: Calendar) -> Date? {
+        let range = NSRange(tail.startIndex...,in:tail)
+        let pattern = #"^\s*[-–—~～至－]\s*(\d{1,2})[:：](\d{2})(?!\d)"#
+        guard let regex = try? NSRegularExpression(pattern:pattern), let match = regex.firstMatch(in:tail,range:range),
+              let h = Range(match.range(at:1),in:tail), let hour = Int(tail[h]), (0...23).contains(hour),
+              let m = Range(match.range(at:2),in:tail), let minute = Int(tail[m]), (0...59).contains(minute),
+              let date = calendar.date(bySettingHour:hour,minute:minute,second:0,of:start), date > start else { return nil }
+        return date
+    }
 }
 
 enum CampusWidgetStore {
@@ -71,4 +97,15 @@ enum CampusWidgetStore {
     static func updateExams(_ exams: [CampusWidgetEvent]) {
         if let data = try? JSONEncoder().encode(exams) { try? write(data, file: "exams.json") }
     }
+}
+
+import ActivityKit
+
+struct FocusActivity: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var start: Date
+        var finish: Date?
+        var paused: Bool
+    }
+    let session: UUID
 }

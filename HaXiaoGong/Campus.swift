@@ -8,7 +8,7 @@ import EventKit
 import FoundationModels
 import Security
 
-private struct CampusEntry: Codable, Identifiable, Hashable {
+struct CampusEntry: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     var sub: String? = nil
@@ -25,7 +25,7 @@ private struct CampusEntry: Codable, Identifiable, Hashable {
     }
 }
 
-private struct CampusDirectory: Decodable {
+struct CampusDirectory: Decodable {
     struct Department: Decodable, Hashable { let group: String; let name: String; let url: URL }
     struct News: Decodable, Identifiable { let id: String; let name: String; let url: URL }
     let entries: [CampusEntry]
@@ -474,7 +474,9 @@ enum CampusAcademic: String, CaseIterable, Identifiable, Hashable {
                 guard values.count == 5, let time = calendar.date(from: DateComponents(
                     year: values[0], month: values[1], day: values[2], hour: values[3], minute: values[4]
                 )) else { return nil }
-                return CampusWidgetEvent(id: UUID(), name: row[column], time: time)
+                let tail = Range(match.range,in:text).map { String(text[$0.upperBound...]) } ?? ""
+                return CampusWidgetEvent(id: UUID(), name: row[column], time: time,
+                                         end: CampusWidgetEvent.endTime(in:tail,start:time,calendar:calendar))
             }
         }
     }
@@ -486,8 +488,9 @@ enum CampusAcademic: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-private struct CampusAcademicView: View {
+struct CampusAcademicView: View {
     let item: CampusAcademic
+    var selection: RoomSelection? = nil
     @State private var tables: [CampusTable] = []
     @State private var error: String?
     @State private var query = ""
@@ -508,8 +511,20 @@ private struct CampusAcademicView: View {
                 Text("在官网登录并查到结果后，会自动保存可识别的表格，也可以点「导入」。").font(.footnote).foregroundStyle(.secondary)
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            if item == .rooms {
+                Section {
+                    if let selection {
+                        Text("第 \(selection.week) 周 · 星期\(String(Array("一二三四五六日")[selection.day-1])) · \(StudyRoomList.labels[selection.slot]) 节")
+                    }
+                    NavigationLink("开启番茄自习") { FocusView() }.accessibilityIdentifier("rooms.focus")
+                }
+            }
             if item == .rooms, let rooms = StudyRoom.read(tables) {
-                StudyRoomList(rooms:rooms, query: query)
+                if let selection, Int(rooms.first?.week ?? "") != selection.week {
+                    Text("缓存周次不符。请在官网查询第 \(selection.week) 周后重新导入。").foregroundStyle(.orange)
+                } else {
+                    StudyRoomList(rooms:rooms, query:query, initial:selection)
+                }
             } else if (item == .timetable || item == .graduate), let table = tables.first(where: { WeekTable.supports($0) }) {
                 WeekTable(table:table,query:query)
             } else {
@@ -558,7 +573,7 @@ struct CampusAgenda: View {
             }.disabled(saving)
             Section("本周课程") {
                 NavigationLink("从课表同步") { CampusAcademicView(item:.timetable) }
-                ForEach(StudyClock.courses) { course in
+                ForEach(StudyClock.courses.filter { StudyClock.monday($0.time) == StudyClock.monday(Date()) }) { course in
                     LabeledContent(course.name,value:course.time.formatted(date:.abbreviated,time:.shortened))
                 }
             }
@@ -586,6 +601,7 @@ struct CampusAgenda: View {
                 }
             }.disabled(saving)
         }.navigationTitle("日程与提醒")
+            .overlay { AgendaTools() }
             .onChange(of: stored, initial: true) { _, value in CampusWidgetStore.updateAgenda(value) }
     }
 
@@ -623,6 +639,7 @@ struct CampusAgenda: View {
 struct CampusHome: View {
     private let directory = CampusDirectory.bundled
     @AppStorage("campus.theme") private var theme = "system"
+    @EnvironmentObject private var focus: FocusStore
     @AppStorage("campus.pinned") private var pinned = "seat,ilab,shortcut_study_room,shortcut_schedule"
     @AppStorage("campus.homeWallet") private var homeWallet = true
     private var pins: [CampusEntry] {
@@ -659,6 +676,20 @@ struct CampusHome: View {
                             }
                         }
                     }
+                    if !hiddenIDs.contains("shortcut_focus") || !hiddenIDs.contains("shortcut_free_slot") {
+                        HStack(spacing: 10) {
+                            if !hiddenIDs.contains("shortcut_free_slot") {
+                                NavigationLink { FreeSlotsView() } label: {
+                                    card("共同空课", "对比好友课表", "person.2.fill")
+                                }.accessibilityIdentifier("home.free")
+                            }
+                            if !hiddenIDs.contains("shortcut_focus") {
+                                NavigationLink { FocusView() } label: {
+                                    card("番茄自习", focus.engine.run.map { $0.since == nil ? "已暂停" : $0.title } ?? "专注计时与统计", "timer")
+                                }.accessibilityIdentifier("home.focus")
+                            }
+                        }
+                    }
                     Text("教务与日程").font(.title2.bold())
                     HStack {
                         NavigationLink { CampusWidgetDesign() } label: { card("桌面小组件", "预设与外观", "rectangle.grid.2x2") }
@@ -676,7 +707,9 @@ struct CampusHome: View {
                     NavigationLink { WalletView() } label: { WalletTile() }
                 }
                 ForEach(["学习", "生活", "服务", "自定义"], id: \.self) { group in
-                    let items = filteredEntries.filter { $0.group == group }
+                    let items = filteredEntries.filter { entry in
+                        entry.group == group && (!query.isEmpty || !["shortcut_free_slot","shortcut_focus"].contains(entry.id))
+                    }
                     if !items.isEmpty {
                         Text(group).font(.title2.bold())
                         LazyVGrid(columns: columns) {
@@ -720,6 +753,8 @@ struct CampusHome: View {
         case "seat": CampusBrowser(title: "图书馆座位预约", url: URL(string: "https://libspace.hitwh.edu.cn/libseat/#/home")!)
         case "pay": WalletView()
         case "shortcut_schedule": CampusAgenda()
+        case "shortcut_free_slot": FreeSlotsView()
+        case "shortcut_focus": FocusView()
         case "shortcut_notifications": CampusAlerts()
         case "shortcut_exams": CampusAcademicView(item: .exams)
         case "shortcut_study_room": CampusAcademicView(item: .rooms)
@@ -816,7 +851,7 @@ private struct CampusDepartments: View {
     }
 }
 
-private struct CampusCalendar: View {
+struct CampusCalendar: View {
     let url: URL?
     @State private var date = Date()
     @AppStorage("campus.semester") private var start = 0.0
@@ -1016,7 +1051,15 @@ private struct CampusWidgetDesign: View {
                     Text("深色").tag(2)
                     Text("磨砂玻璃").tag(3)
                 }
+                Picker("文字明暗", selection: Binding(get:{ style.textMode ?? 0 },set:{ style.textMode = $0 })) {
+                    Text("自动").tag(0)
+                    Text("浅色字").tag(1)
+                    Text("深色字").tag(2)
+                }
                 Toggle("衬线字形",isOn:$style.serif)
+                LabeledContent("背景不透明度",value:(style.backgroundAlpha ?? 1).formatted(.percent.precision(.fractionLength(0))))
+                Slider(value:Binding(get:{ style.backgroundAlpha ?? 1 },set:{ style.backgroundAlpha = $0 }),in:0...1,step:0.05)
+                    .accessibilityLabel("背景不透明度")
                 Text("背景色浓度")
                 Slider(value:$style.opacity,in:0.05...0.5)
                 if style.layout == 1 { Stepper("近期 \(style.days) 天",value:$style.days,in:1...28) }
@@ -1028,12 +1071,18 @@ private struct CampusWidgetDesign: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(style.title, systemImage: "calendar").foregroundStyle(colors[min(max(style.color, 0), 3)])
                     ForEach(items.prefix(style.layout == 0 ? 1 : 3)) { event in
-                        LabeledContent(event.name, value: event.time.formatted(date: .abbreviated, time: .shortened))
+                        LabeledContent(event.name, value: event.ongoing(Date()) ? "进行中" : event.time.formatted(date: .abbreviated, time: .shortened))
                     }
-                    if items.isEmpty { Text("暂无近期事项").font(.caption) }
+                    if items.isEmpty { Label(style.emptyTitle,systemImage:"calendar.badge.checkmark").font(.subheadline.bold()) }
                 }
+                .foregroundStyle(style.usesLightText.map { $0 ? Color.white : Color.black } ?? Color.primary)
             }
-            .listRowBackground(colors[min(max(style.color,0),3)].opacity(style.opacity))
+            .listRowBackground(ZStack {
+                if style.theme == 2 { Color.black }
+                else if style.theme == 1 { Color.white }
+                else if style.theme == 3 { Rectangle().fill(.thinMaterial) }
+                colors[min(max(style.color,0),3)].opacity(style.opacity)
+            }.opacity(style.backgroundAlpha ?? 1))
             Section("主屏幕") {
                 Text("添加「哈小工日程」后长按小组件，选择对应方案。")
             }
@@ -1279,6 +1328,8 @@ struct CampusShortcut: View {
         switch page {
         case "exams": CampusAcademicView(item:.exams)
         case "timetable": CampusAcademicView(item:.timetable)
+        case "focus": FocusView()
+        case "free": FreeSlotsView()
         default: CampusAgenda()
         }
     }

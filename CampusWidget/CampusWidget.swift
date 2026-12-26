@@ -1,4 +1,5 @@
 import AppIntents
+import ActivityKit
 import SwiftUI
 import WidgetKit
 
@@ -55,7 +56,6 @@ struct CampusWidgetProvider: AppIntentTimelineProvider {
     }
 }
 
-@main
 struct CampusWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "CampusAgenda", intent: CampusWidgetOptions.self, provider: CampusWidgetProvider()) { entry in
@@ -63,14 +63,14 @@ struct CampusWidget: Widget {
             let tint = colors[min(max(entry.style.color, 0), colors.count - 1)]
             WidgetBody(entry:entry,tint:tint)
                 .environment(\.font, entry.style.serif ? .system(.body,design:.serif) : .body)
-                .foregroundStyle(entry.style.theme == 2 ? Color.white : entry.style.theme == 1 ? .black : .primary)
+                .foregroundStyle(entry.style.usesLightText.map { $0 ? Color.white : Color.black } ?? Color.primary)
                 .containerBackground(for:.widget) {
                     ZStack {
                         if entry.style.theme == 2 { Color.black }
                         else if entry.style.theme == 1 { Color.white }
                         else if entry.style.theme == 3 { Rectangle().fill(.thinMaterial) }
                         tint.opacity(entry.style.opacity)
-                    }
+                    }.opacity(entry.style.backgroundAlpha ?? 1)
                 }.widgetURL(URL(string:"haxiaogong://campus/"+entry.style.path))
         }
         .configurationDisplayName("哈小工日程")
@@ -92,7 +92,7 @@ private struct WidgetBody:View {
                     Text(first.name).font(.headline).lineLimit(2)
                     if first.time <= entry.date, let end = first.end, end > entry.date {
                         Text("进行中").font(.caption.bold())
-                        Text(end,style:.timer).monospacedDigit()
+                        Text(timerInterval:entry.date...end,countsDown:true).monospacedDigit().lineLimit(1)
                     } else { Text(first.time,style:.relative).font(.title3.monospacedDigit()) }
                     Text(first.time,format:.dateTime.month().day().hour().minute()).font(.caption2)
                 } else {
@@ -101,12 +101,66 @@ private struct WidgetBody:View {
                             Capsule().fill(tint).frame(width:3)
                             Text(item.name).lineLimit(1)
                             Spacer(minLength:0)
-                            if item.time <= entry.date { Text("进行中") }
+                            if item.ongoing(entry.date), let end = item.end {
+                                Text("至 " + end.formatted(date:.omitted,time:.shortened)).bold()
+                            }
                             else { Text(item.time,format:.dateTime.weekday().hour().minute()) }
                         }.font(.caption2).fixedSize(horizontal:false,vertical:true)
                     }
                 }
-            } else { Text("暂无近期事项").font(.caption) }
+            } else {
+                Spacer(minLength: 1)
+                Image(systemName: "calendar.badge.checkmark").font(.title2).foregroundStyle(tint)
+                Text(entry.style.emptyTitle).font(.subheadline.bold()).lineLimit(2)
+                Text("轻点查看").font(.caption2).opacity(0.8)
+                Spacer(minLength: 1)
+            }
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).privacySensitive()
+    }
+}
+
+@main
+struct CampusWidgets: WidgetBundle {
+    var body: some Widget {
+        CampusWidget()
+        FocusLiveWidget()
+    }
+}
+
+struct FocusLiveWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: FocusActivity.self) { context in
+            HStack {
+                Label(context.state.paused ? "自习已暂停" : context.state.finish == nil ? "自由正计时" : "本次自习剩余", systemImage: "timer")
+                    .font(.headline).fixedSize()
+                Spacer()
+                FocusLiveTime(state: context.state).font(.title2.bold())
+            }.padding().widgetURL(URL(string: "haxiaogong://campus/focus"))
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { Label("番茄自习", systemImage: "timer") }
+                DynamicIslandExpandedRegion(.trailing) { FocusLiveTime(state: context.state).font(.headline) }
+                DynamicIslandExpandedRegion(.bottom) {
+                    Text(context.state.paused ? "已暂停" : context.state.finish == nil ? "自由正计时" : "剩余时间包含轮间休息")
+                }
+            } compactLeading: {
+                Image(systemName: context.state.paused ? "pause.fill" : "timer").foregroundStyle(.teal)
+            } compactTrailing: {
+                FocusLiveTime(state: context.state).frame(width: 62)
+            } minimal: { Image(systemName: "timer") }
+            .widgetURL(URL(string: "haxiaogong://campus/focus"))
+        }
+    }
+}
+
+struct FocusLiveTime: View {
+    var state: FocusActivity.ContentState
+    var body: some View {
+        Group {
+            if state.paused { Text("暂停") }
+            else if let finish = state.finish {
+                Text(timerInterval: state.start...max(state.start, finish), countsDown: true)
+            } else { Text(state.start, style: .timer) }
+        }.monospacedDigit().multilineTextAlignment(.trailing).minimumScaleFactor(0.65)
     }
 }

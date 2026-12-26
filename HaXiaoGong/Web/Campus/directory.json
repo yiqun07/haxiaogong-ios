@@ -253,9 +253,17 @@
     },
     {
       "id": "ilab",
-      "name": "电子实验",
+      "name": "电工电子实验",
       "sub": "电工电子实验中心 · 官网与预约",
       "url": "https://ilab.hitwh.edu.cn/",
+      "group": "学习"
+    },
+    {
+      "id": "course_replay",
+      "name": "课程回放",
+      "sub": "课堂录播 · 课程回放",
+      "url": "https://course.hitwh.edu.cn/",
+      "service": "https://course.hitwh.edu.cn/uc/cas/adapter/HarbinInstituteTechnologyWeiHai/seewo/PincoTeacher/dXJsPSUyRiUyRmNvdXJzZS5oaXR3aC5lZHUuY24lMkZtZg==",
       "group": "学习"
     },
     {
@@ -365,7 +373,7 @@
     {
       "id": "hawei_toolbox",
       "name": "哈威工具箱",
-      "url": "https://jumaoqaq.pages.dev/",
+      "url": "https://jumaoqaq.cn/",
       "group": "自定义"
     },
     {
@@ -401,6 +409,18 @@
     {
       "id": "shortcut_school_calendar",
       "name": "学校校历",
+      "group": "自定义",
+      "page": "shortcut"
+    },
+    {
+      "id": "shortcut_free_slot",
+      "name": "共同空课",
+      "group": "自定义",
+      "page": "shortcut"
+    },
+    {
+      "id": "shortcut_focus",
+      "name": "番茄自习",
       "group": "自定义",
       "page": "shortcut"
     },

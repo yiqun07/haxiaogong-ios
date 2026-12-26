@@ -32,7 +32,15 @@ struct StudyRoom:Identifiable {
 struct StudyRoomList:View {
     let rooms:[StudyRoom]
     let query:String
-    @State private var day = (Calendar.current.component(.weekday,from:Date())+5)%7
+    @State private var day = StudyClock.weekday(Date())
+    @State private var selectedFloor = ""
+    init(rooms:[StudyRoom], query:String, initial:RoomSelection? = nil) {
+        self.rooms = rooms
+        self.query = query
+        _day = State(initialValue: initial.map { $0.day - 1 } ?? StudyClock.weekday(Date()))
+        _period = State(initialValue: initial?.slot ?? 0)
+        _freeOnly = State(initialValue:initial != nil)
+    }
     @State private var period = 0
     @State private var freeOnly = false
     @AppStorage("campus.semester") private var semester = 0.0
@@ -41,7 +49,7 @@ struct StudyRoomList:View {
     static let labels = ["1–2","3–4","5–6","7–8","9–10","11–12"]
     private var visible:[StudyRoom] {
         rooms.filter { room in
-            (building.isEmpty || room.building == building) && (query.isEmpty || room.name.localizedStandardContains(query))
+            (selectedFloor.isEmpty || room.floor == selectedFloor) && (building.isEmpty || room.building == building) && (query.isEmpty || room.name.localizedStandardContains(query))
             && (!freeOnly || room.free(day:day,period:period))
         }
     }
@@ -55,6 +63,12 @@ struct StudyRoomList:View {
                     ForEach(buildings,id:\.self) { Text($0).tag($0) }
                 }
             }
+            let floors = Set(rooms.filter { building.isEmpty || $0.building == building }.map(\.floor))
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            Picker("楼层",selection:$selectedFloor) {
+                Text("全部楼层").tag("")
+                ForEach(floors,id:\.self) { Text($0).tag($0) }
+            }.onChange(of:building) { _,_ in selectedFloor = "" }
             Picker("星期",selection:$day) {
                 ForEach(0..<7,id:\.self) { Text(["一","二","三","四","五","六","日"][$0]).tag($0) }
             }.pickerStyle(.segmented)
@@ -75,8 +89,9 @@ struct StudyRoomList:View {
         let groups = Dictionary(grouping:visible,by:\.floor)
         if visible.isEmpty { ContentUnavailableView("没有匹配的教室",systemImage:"building.2") }
         ForEach(groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending },id:\.self) { floor in
-            Section(floor) {
-                ForEach(groups[floor] ?? []) { room in
+            let members = groups[floor] ?? []
+            Section(floor + " · 空闲 \(members.filter { $0.free(day:day,period:period) }.count) / \(members.count)") {
+                ForEach(members) { room in
                     VStack(alignment:.leading,spacing:10) {
                         let free = room.free(day:day,period:period)
                         HStack {
@@ -117,14 +132,15 @@ struct WeekTable:View {
         Section("同步本周课程到日程") {
             DatePicker("课表所在周",selection:$monday,displayedComponents:.date)
             NavigationLink("核对节次时间") { BlockSettings() }
-            Text("只同步这张课表对应的一周，覆盖上次保存的课程。请先确认单双周及节次时间。").font(.caption)
+            Text("只替换所选周，保留其他周。请先确认单双周及节次时间。").font(.caption)
             Button("保存这周到日程和小组件") {
                 let courses = StudyClock.schedule(rows:rows,week:monday,blocks:blocks)
                 if courses.isEmpty { note = "未识别到课程，已保留原记录。"; return }
                 do {
                     try FileManager.default.createDirectory(at:CampusFiles.snapshots,withIntermediateDirectories:true)
-                    try JSONEncoder().encode(courses).write(to:StudyClock.file,options:[.atomic,.completeFileProtection])
-                    CampusWidgetStore.updateCourses(courses)
+                    let merged = StudyClock.merging(StudyClock.courses, with:courses, week:monday)
+                    try JSONEncoder().encode(merged).write(to:StudyClock.file,options:[.atomic,.completeFileProtection])
+                    CampusWidgetStore.updateCourses(merged)
                     note = "已保存 \(courses.count) 项安排，可前往通知与提醒设置课前提醒。"
                 } catch { note = "课程保存失败。" }
             }
@@ -247,6 +263,10 @@ enum StudyClock {
             return (0..<6000).contains(now.timeIntervalSince(date))
         }
     }
+    static func merging(_ old:[CampusWidgetEvent], with incoming:[CampusWidgetEvent], week:Date) -> [CampusWidgetEvent] {
+        guard !incoming.isEmpty else { return old }
+        return (old.filter { monday($0.time) != monday(week) } + incoming).sorted { $0.time < $1.time }
+    }
     static func schedule(rows:[[String]],week:Date,blocks:String) -> [CampusWidgetEvent] {
         var result = [CampusWidgetEvent]()
         for (i,row) in rows.enumerated() where row.count >= 8 {
@@ -257,7 +277,7 @@ enum StudyClock {
                 guard !name.isEmpty, name != "-", name != "—",
                       let date = calendar.date(byAdding:.day,value:day,to:monday(week)),
                       let time = start(blocks,block,date:date) else { continue }
-                result.append(CampusWidgetEvent(id:UUID(),name:name,time:time,end:time.addingTimeInterval(6000)))
+                result.append(CampusWidgetEvent(id:UUID(),name:name,time:time,end:time.addingTimeInterval(6000),teachingSlot:block))
             }
         }
         return result.sorted { $0.time < $1.time }

@@ -38,6 +38,8 @@ struct HaXiaoGongApp: App {
     @UIApplicationDelegateAdaptor(CampusDelegate.self) private var delegate
     @AppStorage("campus.theme") private var theme = "system"
     @StateObject private var wallet = CampusWallet()
+    @StateObject private var focus = FocusStore()
+    @Environment(\.scenePhase) private var phase
     @State private var path: [String] = []
     var body: some Scene {
         WindowGroup {
@@ -47,12 +49,21 @@ struct HaXiaoGongApp: App {
                 }
             }
             .environmentObject(wallet)
+            .environmentObject(focus)
+            .task(id: phase == .active && focus.engine.run?.since != nil) {
+                guard phase == .active, focus.engine.run?.since != nil else { return }
+                focus.tick(Date(),foreground:false)
+                while !Task.isCancelled && focus.engine.run?.since != nil {
+                    do { try await Task.sleep(for:.seconds(1)) } catch { break }
+                    focus.tick(Date(),foreground:true)
+                }
+            }
             .tint(Color(red: 0.04, green: 0.52, blue: 0.60))
             .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
             .onOpenURL { url in
                 guard url.scheme == "haxiaogong", url.host == "campus" else { return }
                 let page = url.lastPathComponent
-                if ["agenda","exams","timetable"].contains(page) { path = [page] }
+                if ["agenda","exams","timetable","focus","free"].contains(page) { path = [page] }
             }
         }
     }

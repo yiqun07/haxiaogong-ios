@@ -22,10 +22,31 @@ BLOCKED = re.compile(r"(?i)(?:^|/)(?:__MACOSX|\.git|\.env|Tests|_CodeSignature|\
 PATTERNS = {key: re.compile(pattern, re.I if key == "embedded login" else 0) for key, pattern in RULES.items()}
 
 
+def contains_login(data, login):
+    """Retain substring checks for long account names and recognize short names as words."""
+    if not login:
+        raise ValueError("Missing local account name")
+    if login.lower() not in data.lower():
+        return False
+    if len(login) >= 5:
+        return True
+    # Also covers delimited metadata embedded in binary resources.
+    if re.search(rb"(?i)(?:^|[\x00\s/\\.:=,;'\"<>\[\]()@_-])" + re.escape(login) +
+                 rb"(?=$|[\x00\s/\\.:=,;'\"<>\[\]()@_-])", data):
+        return True
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(login.decode()) +
+                     r"(?![A-Za-z0-9])", text, re.I) is not None
+
+
+
 def audit(data, index):
     # Examine UTF-8 and ASCII text stored as UTF-16 in assets or binary property lists.
     for part in [data, data.replace(b"\0", b"")] if b"\0" in data else [data]:
-        if getpass.getuser().encode().lower() in part.lower():
+        if contains_login(part, getpass.getuser().encode()):
             raise ValueError(f"Entry {index}: build machine login")
         for name, pattern in PATTERNS.items():
             if pattern.search(part):
@@ -76,6 +97,7 @@ def strip_stage(payload):
 
 
 def verify(ipa):
+    audit(ipa.name.encode(), 'archive')
     with zipfile.ZipFile(ipa) as package:
         names = package.namelist()
         if package.testzip() is not None or not names or len(names) != len(set(names)):
